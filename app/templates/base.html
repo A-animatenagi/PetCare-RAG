@@ -1,0 +1,34 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>{% block title %}PetCare-RAG{% endblock %}</title>
+    <link rel="stylesheet" href="/static/style.css">
+    <script defer src="https://cdn.jsdelivr.net/npm/alpinejs@3.x.x/dist/cdn.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"></script>
+    {% block head_extra %}{% endblock %}
+</head>
+<body>
+    <div class="app-layout">
+        <aside class="sidebar">
+            <div class="sidebar-header">
+                <h2>🐾 PetCare</h2>
+                <p>智能宠物知识库</p>
+            </div>
+            <nav class="sidebar-nav">
+                <a href="/" class="{[{ 'active' if active_page == 'chat' else '' }]}">
+                    💬 智能问答
+                </a>
+                <a href="/knowledge-bases" class="{[{ 'active' if active_page == 'kb' else '' }]}">
+                    📚 知识库管理
+                </a>
+            </nav>
+        </aside>
+        <main class="main-content">
+            {% block content %}{% endblock %}
+        </main>
+    </div>
+    {% block scripts %}{% endblock %}
+</body>
+</html>

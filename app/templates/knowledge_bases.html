@@ -1,0 +1,158 @@
+{% extends "base.html" %}
+{% set active_page = 'kb' %}
+{% block title %}知识库管理 - PetCare-RAG{% endblock %}
+
+{% block content %}
+<div x-data="kbManager()" x-init="loadList()" class="page-container">
+
+    <!-- Header -->
+    <div class="page-header">
+        <h1>📚 知识库管理</h1>
+        <button class="btn btn-primary" @click="showCreate = true">＋ 创建知识库</button>
+    </div>
+
+    <!-- KB List -->
+    <template x-if="loading">
+        <div class="loading">加载中...</div>
+    </template>
+
+    <template x-if="!loading && kbs.length === 0">
+        <div class="empty-state">
+            <div style="font-size:3rem;">📭</div>
+            <p>暂无知识库，点击上方按钮创建一个吧</p>
+        </div>
+    </template>
+
+    <div class="card" x-show="kbs.length > 0" style="overflow-x:auto;">
+        <table>
+            <thead>
+                <tr>
+                    <th>名称</th>
+                    <th>描述</th>
+                    <th>文档数</th>
+                    <th>创建时间</th>
+                    <th>操作</th>
+                </tr>
+            </thead>
+            <tbody>
+                <template x-for="kb in kbs" :key="kb.id">
+                    <tr>
+                        <td><strong x-text="kb.name"></strong></td>
+                        <td x-text="kb.description || '-'" style="color:var(--text-muted);"></td>
+                        <td><span class="badge badge-info" x-text="kb.document_count"></span></td>
+                        <td x-text="new Date(kb.created_at).toLocaleDateString('zh-CN')" style="font-size:0.8rem;"></td>
+                        <td>
+                            <a :href="'/knowledge-bases/' + kb.id + '/documents'" class="btn btn-secondary btn-sm">📄 文档</a>
+                            <button class="btn btn-danger btn-sm" @click="confirmDelete(kb)" style="margin-left:4px;">🗑</button>
+                        </td>
+                    </tr>
+                </template>
+            </tbody>
+        </table>
+    </div>
+
+    <!-- Create Modal -->
+    <div class="modal-overlay" :class="{ open: showCreate }" @click.self="showCreate = false">
+        <div class="modal">
+            <h3>创建知识库</h3>
+            <input type="text" placeholder="知识库名称" x-model="newName" maxlength="255">
+            <textarea placeholder="描述（可选）" x-model="newDesc" maxlength="1024" rows="3"></textarea>
+            <div class="modal-actions">
+                <button class="btn btn-secondary" @click="showCreate = false">取消</button>
+                <button class="btn btn-primary" @click="createKB()" :disabled="!newName.trim()">创建</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Delete Confirm Modal -->
+    <div class="modal-overlay" :class="{ open: showDelete }" @click.self="showDelete = false">
+        <div class="modal">
+            <h3>⚠️ 确认删除</h3>
+            <p style="color:var(--text-muted);margin-bottom:16px;">
+                将删除知识库 "<strong x-text="deletingKB?.name"></strong>" 及其所有文档和向量数据，此操作不可撤销。
+            </p>
+            <div class="modal-actions">
+                <button class="btn btn-secondary" @click="showDelete = false">取消</button>
+                <button class="btn btn-danger" @click="deleteKB()">确认删除</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Toast -->
+    <div class="toast" :class="toastType === 'success' ? 'toast-success' : 'toast-error'" x-show="toast" x-text="toast" @click="toast=''" style="cursor:pointer;"></div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+function kbManager() {
+    return {
+        kbs: [],
+        loading: true,
+        showCreate: false,
+        showDelete: false,
+        newName: '',
+        newDesc: '',
+        deletingKB: null,
+        toast: '',
+        toastType: 'success',
+
+        async loadList() {
+            this.loading = true;
+            try {
+                const res = await fetch('/api/v1/knowledge-bases');
+                const data = await res.json();
+                this.kbs = data.items || [];
+            } catch (e) {
+                this.showToast('加载失败: ' + e.message, 'error');
+            }
+            this.loading = false;
+        },
+
+        async createKB() {
+            if (!this.newName.trim()) return;
+            try {
+                const res = await fetch('/api/v1/knowledge-bases', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ name: this.newName.trim(), description: this.newDesc.trim() || null }),
+                });
+                if (!res.ok) throw new Error((await res.json()).detail || '创建失败');
+                this.showCreate = false;
+                this.newName = '';
+                this.newDesc = '';
+                this.showToast('创建成功', 'success');
+                await this.loadList();
+            } catch (e) {
+                this.showToast('创建失败: ' + e.message, 'error');
+            }
+        },
+
+        confirmDelete(kb) {
+            this.deletingKB = kb;
+            this.showDelete = true;
+        },
+
+        async deleteKB() {
+            if (!this.deletingKB) return;
+            try {
+                const res = await fetch('/api/v1/knowledge-bases/' + this.deletingKB.id, { method: 'DELETE' });
+                if (!res.ok) throw new Error('删除失败');
+                this.showDelete = false;
+                this.deletingKB = null;
+                this.showToast('删除成功', 'success');
+                await this.loadList();
+            } catch (e) {
+                this.showToast('删除失败: ' + e.message, 'error');
+            }
+        },
+
+        showToast(msg, type) {
+            this.toast = msg;
+            this.toastType = type;
+            setTimeout(() => { this.toast = ''; }, 3000);
+        },
+    };
+}
+</script>
+{% endblock %}

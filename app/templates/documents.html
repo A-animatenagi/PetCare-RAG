@@ -1,0 +1,262 @@
+{% extends "base.html" %}
+{% set active_page = 'kb' %}
+{% block title %}文档管理 - PetCare-RAG{% endblock %}
+
+{% block content %}
+<div x-data="docManager()" x-init="init()" class="page-container">
+
+    <!-- Header -->
+    <div class="page-header">
+        <div>
+            <a href="/knowledge-bases" style="color:var(--text-muted);text-decoration:none;font-size:0.85rem;">← 返回知识库列表</a>
+            <h1 x-text="'📄 ' + kbName" style="margin-top:4px;"></h1>
+        </div>
+    </div>
+
+    <!-- Upload Zone -->
+    <div class="upload-zone"
+         :class="{ dragover: dragOver }"
+         @click="$refs.fileInput.click()"
+         @dragover.prevent="dragOver = true"
+         @dragleave="dragOver = false"
+         @drop.prevent="handleDrop($event)">
+        <div class="icon">📤</div>
+        <p>点击或拖拽 PDF / Markdown / TXT 文件到此处上传</p>
+        <p style="font-size:0.75rem;opacity:0.5;">支持批量上传</p>
+        <input type="file" x-ref="fileInput" multiple accept=".pdf,.md,.txt" @change="handleFiles($event)" style="display:none;">
+    </div>
+
+    <!-- Upload Progress -->
+    <div x-show="uploading" style="margin-top:12px;text-align:center;color:var(--text-muted);">
+        ⏳ 正在上传 <span x-text="uploadedCount"></span>/<span x-text="uploadTotal"></span>...
+    </div>
+
+    <!-- Document List -->
+    <div style="margin-top:24px;">
+        <template x-if="loading">
+            <div class="loading">加载中...</div>
+        </template>
+
+        <template x-if="!loading && docs.length === 0">
+            <div class="empty-state">
+                <p>暂无文档，上传一份 PDF 试试吧</p>
+            </div>
+        </template>
+
+        <div class="card" x-show="docs.length > 0" style="overflow-x:auto;">
+            <table>
+                <thead>
+                    <tr>
+                        <th>文件名</th>
+                        <th>大小</th>
+                        <th>状态</th>
+                        <th>分块数</th>
+                        <th>上传时间</th>
+                        <th>操作</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    <template x-for="doc in docs" :key="doc.id">
+                        <tr>
+                            <td x-text="doc.filename" style="max-width:250px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;"></td>
+                            <td x-text="formatSize(doc.file_size)" style="font-size:0.8rem;"></td>
+                            <td>
+                                <span class="badge" :class="statusBadge(doc.status)" x-text="statusLabel(doc.status)"></span>
+                                <span x-show="doc.error_message" style="color:var(--danger);font-size:0.7rem;cursor:pointer;" :title="doc.error_message"> ⚠</span>
+                            </td>
+                            <td x-text="doc.chunk_count" style="font-size:0.8rem;"></td>
+                            <td x-text="new Date(doc.created_at).toLocaleString('zh-CN')" style="font-size:0.75rem;"></td>
+                            <td>
+                                <button class="btn btn-danger btn-sm" @click="deleteDoc(doc)">🗑</button>
+                            </td>
+                        </tr>
+                    </template>
+                </tbody>
+            </table>
+        </div>
+    </div>
+
+    <!-- Toast -->
+    <div class="toast" :class="toastType === 'success' ? 'toast-success' : 'toast-error'" x-show="toast" x-text="toast" @click="toast=''" style="cursor:pointer;"></div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+function docManager() {
+    return {
+        kbId: window.location.pathname.split('/')[2],
+        kbName: '',
+        docs: [],
+        loading: true,
+        dragOver: false,
+        uploading: false,
+        uploadedCount: 0,
+        uploadTotal: 0,
+        toast: '',
+        toastType: 'success',
+
+        async init() {
+            // Load KB name
+            try {
+                const res = await fetch('/api/v1/knowledge-bases/' + this.kbId);
+                const kb = await res.json();
+                this.kbName = kb.name;
+            } catch (e) {}
+            this.loadDocs();
+            // Poll full list every 5s as fallback
+            setInterval(() => this.loadDocs(), 5000);
+        },
+
+        async loadDocs() {
+            try {
+                const res = await fetch('/api/v1/knowledge-bases/' + this.kbId + '/documents');
+                const data = await res.json();
+                this.docs = data.items || [];
+                // Update local state for any docs tracked in pendingPoll
+                for (const doc of this.docs) {
+                    const idx = this.pendingPoll.findIndex(p => p.id === doc.id);
+                    if (idx >= 0 && (doc.status === 'completed' || doc.status === 'failed')) {
+                        this.pendingPoll.splice(idx, 1);
+                    }
+                }
+                this.loading = false;
+            } catch (e) {
+                this.loading = false;
+            }
+        },
+
+        async handleDrop(e) {
+            this.dragOver = false;
+            const files = e.dataTransfer.files;
+            await this.uploadFiles(files);
+        },
+
+        handleFiles(e) {
+            this.uploadFiles(e.target.files);
+            e.target.value = '';
+        },
+
+        async uploadFiles(files) {
+            if (!files.length) return;
+            this.uploading = true;
+            this.uploadTotal = files.length;
+            this.uploadedCount = 0;
+
+            const newDocIds = [];
+
+            for (const file of files) {
+                try {
+                    const formData = new FormData();
+                    formData.append('file', file);
+                    const res = await fetch('/api/v1/knowledge-bases/' + this.kbId + '/documents', {
+                        method: 'POST',
+                        body: formData,
+                    });
+                    if (!res.ok) {
+                        const err = await res.json();
+                        this.showToast(file.name + ': ' + (err.detail || '上传失败'), 'error');
+                    } else {
+                        const doc = await res.json();
+                        newDocIds.push(doc.id);
+                    }
+                } catch (e) {
+                    this.showToast(file.name + ': ' + e.message, 'error');
+                }
+                this.uploadedCount++;
+            }
+            this.uploading = false;
+            await this.loadDocs();
+
+            // Start high-frequency polling for newly uploaded docs
+            if (newDocIds.length > 0) {
+                this.pendingPoll.push(...newDocIds.map(id => ({ id, status: 'pending' })));
+                if (!this._pollTimer) {
+                    this._pollNewDocs();
+                }
+            }
+
+            this.showToast('上传完成', 'success');
+        },
+
+        // ---- High-frequency per-doc polling ----
+
+        pendingPoll: [],
+
+        async _pollNewDocs() {
+            if (this.pendingPoll.length === 0) {
+                this._pollTimer = null;
+                return;
+            }
+            for (const item of this.pendingPoll.slice()) {
+                try {
+                    const res = await fetch('/api/v1/documents/' + item.id + '/status');
+                    const status = await res.json();
+                    // Update the doc in the main list
+                    const docIdx = this.docs.findIndex(d => d.id === item.id);
+                    if (docIdx >= 0) {
+                        this.docs[docIdx].status = status.status;
+                        this.docs[docIdx].chunk_count = status.chunk_count;
+                        this.docs[docIdx].error_message = status.error_message;
+                    }
+                    // Remove from poll list if done
+                    if (status.status === 'completed' || status.status === 'failed') {
+                        const pollIdx = this.pendingPoll.findIndex(p => p.id === item.id);
+                        if (pollIdx >= 0) this.pendingPoll.splice(pollIdx, 1);
+                    }
+                } catch (e) {
+                    // ignore individual poll errors
+                }
+            }
+            // Continue polling every 1.5s if there are still pending docs
+            if (this.pendingPoll.length > 0) {
+                this._pollTimer = setTimeout(() => this._pollNewDocs(), 1500);
+            } else {
+                this._pollTimer = null;
+            }
+        },
+
+        async deleteDoc(doc) {
+            if (!confirm('确定删除 "' + doc.filename + '"？')) return;
+            try {
+                await fetch('/api/v1/documents/' + doc.id, { method: 'DELETE' });
+                this.showToast('已删除', 'success');
+                await this.loadDocs();
+            } catch (e) {
+                this.showToast('删除失败', 'error');
+            }
+        },
+
+        formatSize(bytes) {
+            if (bytes < 1024) return bytes + ' B';
+            if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1) + ' KB';
+            return (bytes / (1024 * 1024)).toFixed(1) + ' MB';
+        },
+
+        statusBadge(s) {
+            return {
+                pending: 'badge-info',
+                processing: 'badge-warning',
+                completed: 'badge-success',
+                failed: 'badge-danger',
+            }[s] || 'badge-info';
+        },
+
+        statusLabel(s) {
+            return {
+                pending: '等待中',
+                processing: '处理中',
+                completed: '已完成',
+                failed: '失败',
+            }[s] || s;
+        },
+
+        showToast(msg, type) {
+            this.toast = msg;
+            this.toastType = type;
+            setTimeout(() => { this.toast = ''; }, 3000);
+        },
+    };
+}
+</script>
+{% endblock %}
